@@ -79,6 +79,10 @@ public static class FormatRegistry
         new("vtf", "Valve Texture (VTF)", FormatCategory.Image, ["vtf"]),
         // Blizzard's texture for Warcraft III and World of Warcraft, read by Filee: JPEG, palette and DXT.
         new("blp", "Blizzard Texture (BLP)", FormatCategory.Image, ["blp"], Writable: false),
+        // Deluxe Paint pictures (Amiga IFF-ILBM and MS-DOS PBM, #2264), read by Filee itself.
+        new("ilbm", "IFF ILBM (Deluxe Paint)", FormatCategory.Image, ["lbm", "ilbm", "iff"], Writable: false),
+        // Aseprite and LibreSprite sprites (#2351), read only by Filee itself: layers, blend modes, frame times.
+        new("aseprite", "Aseprite", FormatCategory.Image, ["aseprite"], Writable: false),
         // iPhone Live Photo as one ZIP (iCloud downloads): the photo, or its video with FFmpeg.
         new("livp", "Live Photo (LIVP)", FormatCategory.Image, ["livp"], Writable: false),
         // A Windows program or library (#1188), read as its icon: the picture Explorer shows for the file.
@@ -100,12 +104,12 @@ public static class FormatRegistry
         new("cgm", "CGM", FormatCategory.Vector, ["cgm"], Writable: false),
         new("plt", "PLT", FormatCategory.Vector, ["plt", "hpgl", "hpg", "hgl"], Writable: false),
         new("vsd", "VSD", FormatCategory.Vector, ["vsd", "vsdx"], Writable: false),
-        // Tajima embroidery designs: the stitches drawn as lines (issue #397).
-        new("dst", "DST", FormatCategory.Vector, ["dst"], Writable: false),
-        // Janome embroidery designs, drawn the same way in their thread colours (issue #1716).
-        new("jef", "JEF (Janome embroidery)", FormatCategory.Vector, ["jef"], Writable: false),
-        // Brother embroidery designs, drawn the same way in their PEC thread colours (issue #2116).
-        new("pes", "PES (Brother embroidery)", FormatCategory.Vector, ["pes"], Writable: false),
+        // Tajima embroidery designs: read as stitches drawn as lines (issue #397), written from other designs.
+        new("dst", "DST", FormatCategory.Vector, ["dst"]),
+        // Janome embroidery designs, read and written in their thread colours (issue #1716).
+        new("jef", "JEF", FormatCategory.Vector, ["jef"]),
+        // Brother embroidery designs, read and written in their PEC thread colours (issue #2116).
+        new("pes", "PES", FormatCategory.Vector, ["pes"]),
         new("odg", "ODG", FormatCategory.Vector, ["odg"]),
         // Obsidian's visual boards (JSON Canvas 1.0): cards, groups and the lines between them, read by Filee itself and
         // drawn as SVG (then PDF and pictures), or their text as Markdown. A .canvas that isn't one is refused.
@@ -143,6 +147,8 @@ public static class FormatRegistry
         // Windows' print-to-file page formats (ECMA-388); read by the built-in XPS reader (#613).
         new("xps", "XPS", FormatCategory.Document, ["xps"], Writable: false),
         new("oxps", "OpenXPS", FormatCategory.Document, ["oxps"], Writable: false),
+        // Autodesk's drawing sheets, an XPS package whose 2D sheets are XPS pages (#999); old binary DWF isn't read.
+        new("dwfx", "DWFx", FormatCategory.Document, ["dwfx"], Writable: false),
         new("wpd", "WPD", FormatCategory.Document, ["wpd"], Writable: false),
         new("lwp", "LWP", FormatCategory.Document, ["lwp"], Writable: false),
         new("abw", "ABW", FormatCategory.Document, ["abw", "zabw"], Writable: false),
@@ -203,13 +209,13 @@ public static class FormatRegistry
 
         // Plain text / markup
         // Text logs (CrossOver's .cxlog too), source code (Arduino and Processing sketches, JavaServer Pages templates,
-        // React components), database schemas (DBML), proxy scripts, style sheets and settings files are read as plain
-        // text, never executed, compiled or translated (issues #273, #284, #254, #388, #368, #607, #536, #630, #661,
+        // React components in JavaScript and TypeScript), database schemas (DBML), proxy scripts, style sheets and
+        // settings files are read as plain text, never executed, compiled or translated (issues #273, #284, #254, #388, #368, #607, #536, #630, #661,
         // #660, #864, #828, #980, #997, #854, #1176, #1383, #1789, #2233).
         new("txt", "TXT", FormatCategory.Text,
             ["txt", "log", "cxlog", "py", "pac", "bat", "cmd", "command", "lua", "css", "ps1", "sql", "ahk", "ini", "rsc",
              "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx", "cs", "dart", "hql", "dbml", "java", "ino", "pde", "jsp",
-             "jsx"]),
+             "jsx", "tsx"]),
         new("md", "Markdown", FormatCategory.Text, ["md", "markdown"]),
         new("html", "HTML", FormatCategory.Text, ["html", "htm", "xhtml"]),
         // A web page saved with its pictures in one MIME file (Chrome, Edge, Word); read as the page it holds.
@@ -256,6 +262,10 @@ public static class FormatRegistry
         new("nex", "NEXUS", FormatCategory.Data, ["nex", "nxs", "nexus"]),
         new("fasta", "FASTA", FormatCategory.Data, ["fasta", "fa", "fas", "fna", "faa"]),
         new("phy", "PHYLIP", FormatCategory.Data, ["phy", "phylip"]),
+        // SnapGene DNA sequences (.dna, issue #2259): read into FASTA (sequence) or GenBank (.gb, sequence and features).
+        // GenBank is output-only since Filee doesn't read GenBank files.
+        new("dna", "SnapGene DNA", FormatCategory.Data, ["dna"], Writable: false),
+        new("gb", "GenBank", FormatCategory.Data, ["gb", "gbk", "genbank"], Writable: true, Readable: false),
         // Final Cut Pro X timelines (.fcpxml, #588) converted to Final Cut Pro 7 XML (.xml) for Premiere Pro and DaVinci
         // Resolve. FCP7 XML is output-only so dropping a plain .xml file still opens as generic XML.
         new("fcpxml", "Final Cut Pro XML", FormatCategory.Data, ["fcpxml"], Writable: false),
@@ -471,6 +481,8 @@ public static class FormatRegistry
         new("woff2", "WOFF2", FormatCategory.Font, ["woff2"]),
         new("eot", "EOT", FormatCategory.Font, ["eot"]),
         new("fon", "FON", FormatCategory.Font, ["fon"], Writable: false),
+        // Font collections: several fonts in one file, TrueType (.ttc) or CFF (.otc) outlines. Each font becomes a file.
+        new("ttc", "TTC", FormatCategory.Font, ["ttc", "otc"], Writable: false),
 
         // Subtitles (text)
         new("srt", "SRT", FormatCategory.Subtitle, ["srt"]),

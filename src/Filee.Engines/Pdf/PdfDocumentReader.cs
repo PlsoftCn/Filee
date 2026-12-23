@@ -18,7 +18,8 @@
 //
 // Tables drawn with lines become tables (PdfDocumentReader.Tables). Not converted: tables without rules (their cells
 // come out as paragraphs in reading order), other vector drawings on text pages, annotations other than links, form
-// fields.
+// fields. Text light enough to be invisible without such a drawing behind it (white on a dark band) is written in the
+// automatic colour, so it stays readable on the white paper.
 
 using System.Text;
 using System.Text.RegularExpressions;
@@ -66,6 +67,12 @@ internal sealed partial class PdfDocumentReader
         ["CourierNewPS"] = "Courier New",
         ["CourierNewPSMT"] = "Courier New",
         ["MalgunGothic"] = "Malgun Gothic",
+        ["MicrosoftYaHei"] = "Microsoft YaHei",
+        ["MicrosoftYaHeiUI"] = "Microsoft YaHei UI",
+        ["MicrosoftJhengHei"] = "Microsoft JhengHei",
+        ["MicrosoftJhengHeiUI"] = "Microsoft JhengHei UI",
+        ["YuGothic"] = "Yu Gothic",
+        ["YuMincho"] = "Yu Mincho",
         ["SegoeUI"] = "Segoe UI",
         ["TrebuchetMS"] = "Trebuchet MS",
         ["CenturyGothic"] = "Century Gothic",
@@ -158,7 +165,15 @@ internal sealed partial class PdfDocumentReader
     /// <paramref name="DrawnForward"/>: its page draws right-to-left text left to right in reading order (PageWord).
     /// </summary>
     private sealed record TextWord(string Text, double Left, double Right, double Top, double Bottom, double Baseline, double Size, HCharFormat Format, string? Link,
-        bool DrawnForward = false);
+        bool DrawnForward = false)
+    {
+        /// <summary>
+        /// The width that has to fit at the end of a line for the word to start there: all of it, or in Chinese and
+        /// Japanese text, which wraps between any two characters, its first two characters (a punctuation mark may not
+        /// start a line, so one alone moves on with the character before it).
+        /// </summary>
+        public double Start { get; init; } = Right - Left;
+    }
 
     /// <summary>A text line (or the part of it in one column).</summary>
     private sealed class TextLine(List<TextWord> words, int row = 0)
@@ -268,6 +283,7 @@ internal sealed partial class PdfDocumentReader
 
         using (pdf)
         {
+            _pdf = pdf;
             var pages = new List<PageContent>();
             try
             {
@@ -303,6 +319,7 @@ internal sealed partial class PdfDocumentReader
         try
         {
             using var pdf = PdfDocument.Open(path, new ParsingOptions { UseLenientParsing = true, SkipMissingFonts = true });
+            reader._pdf = pdf;
             var texts = new List<string>(pages.Count);
             foreach (var index in pages)
             {
@@ -330,6 +347,7 @@ internal sealed partial class PdfDocumentReader
         // /Rotate and measured from the bottom-left corner of its visible part (the crop box). Page.Width and Height
         // are that part's size, width and height swapped on a page turned by 90°, as PDFium renders it.
         var content = new PageContent(page.Number - 1, page.Width, page.Height);
+        NoteEmbeddedStyles(page);
 
         var pageLetters = Levelled(ContentLetters(page), new PdfPoint(page.Width / 2, page.Height / 2));
         var words = TextWords(pageLetters, Links(page));
@@ -346,6 +364,13 @@ internal sealed partial class PdfDocumentReader
 
         // Plain text (TXT, page texts for slides) keeps table cells as paragraphs in reading order.
         var tables = _textOnly ? [] : RuledTables(page.Paths, words);
+        if (!_textOnly)
+        {
+            DarkenLightText(words);
+            // A cell without a fill is as white as the page (its table lay on a band or a page-wide background).
+            foreach (var cell in tables.SelectMany(t => t.Cells).Where(c => c.Fill is null))
+                DarkenLightText(cell.Words);
+        }
         content.Items = words.Count > 0 ? TextItems(words) : [];
         content.Items.AddRange(tables.Select(t => new Item { Table = t }));
         // A picture in a table cell goes into that cell, the others stay pictures of the page.
@@ -396,7 +421,8 @@ internal sealed partial class PdfDocumentReader
             if (invisible)
                 format = format with { Font = null, Bold = false, Italic = false };
             words.Add(new TextWord(CleanText(word.Text), box.Left, box.Right, box.Top, box.Bottom,
-                lead.StartBaseLine.Y, Math.Max(1, size), format, link, word.DrawnForward));
+                lead.StartBaseLine.Y, Math.Max(1, size), format, link, word.DrawnForward)
+            { Start = StartWidth(letters, box) });
         }
         return words;
     }
@@ -464,14 +490,54 @@ internal sealed partial class PdfDocumentReader
             letter.FontDetails, letter.RenderingMode, letter.StrokeColor, letter.FillColor, letter.PointSize, letter.TextSequence);
     }
 
+    /// <summary>
+    /// Text too light for the white paper (white, yellow, "#D9D9D9" and lighter: luminance ≥ 0.85) has a dark
+    /// background in the PDF — a colour band drawn as vectors, a picture — that a text page never writes, so it would
+    /// come out invisible. It is written in the automatic colour instead: readable and editable, though the band is
+    /// lost as it is for every page. Runs after <see cref="RuledTables"/>, so words in a shaded cell keep their
+    /// colour (the fill is written with them).
+    /// </summary>
+    private static void DarkenLightText(List<TextWord> words)
+    {
+        for (var i = 0; i < words.Count; i++)
+        {
+            var word = words[i];
+            if (word.Format.Color is { } color && Luminance(color) >= 0.85)
+                words[i] = word with { Format = word.Format with { Color = null } };
+        }
+    }
+
+    /// <summary>The perceived brightness of a "#RRGGBB" colour, 0 (black) to 1 (white); 0 for colours without RGB.</summary>
+    private static double Luminance(string color)
+    {
+        if (color.Length != 7 || color[0] != '#')
+            return 0;
+        try
+        {
+            return (0.299 * Convert.ToInt32(color[1..3], 16)
+                  + 0.587 * Convert.ToInt32(color[3..5], 16)
+                  + 0.114 * Convert.ToInt32(color[5..7], 16)) / 255;
+        }
+        catch (FormatException)
+        {
+            return 0;
+        }
+    }
+
     // ───────────────────────── Text formatting ─────────────────────────
 
-    private static HCharFormat Format(Letter letter, double size)
+    private HCharFormat Format(Letter letter, double size)
     {
         var name = letter.FontName ?? letter.FontDetails?.Name ?? "";
         var bold = letter.FontDetails?.IsBold == true || letter.RenderingMode == TextRenderingMode.FillThenStroke
                    || Regex.IsMatch(name, "Bold|Black|Heavy|Semibold|SemiBold|Demi", RegexOptions.CultureInvariant);
         var italic = letter.FontDetails?.IsItalic == true || Regex.IsMatch(name, "Italic|Oblique", RegexOptions.CultureInvariant);
+        // The embedded font is the plain one, whatever it is called (issue #1311).
+        if (_embeddedStyles.GetValueOrDefault(name) is { } style)
+        {
+            bold &= style.Bold || letter.RenderingMode == TextRenderingMode.FillThenStroke;
+            italic &= style.Italic || IsSlanted(letter);
+        }
         return new HCharFormat(
             Bold: bold,
             Italic: italic,
@@ -545,6 +611,18 @@ internal sealed partial class PdfDocumentReader
     }
 
     /// <summary>The blocks of Alphabetic and Arabic Presentation Forms, without the noncharacters in them.</summary>
+    /// <summary><see cref="TextWord.Start"/> of a word made of <paramref name="letters"/>, left to right.</summary>
+    private static double StartWidth(List<Letter> letters, PdfRectangle box)
+    {
+        var han = 0;
+        foreach (var letter in letters)
+        {
+            if (letter.Value.Length > 0 && IsCjk(letter.Value[0]) && ++han == 2)
+                return Math.Clamp(letter.GlyphRectangle.Right - box.Left, 0, box.Right - box.Left);
+        }
+        return box.Right - box.Left;
+    }
+
     private static bool IsPresentationForm(char ch) => ch is >= 'ﬀ' and <= 'ﬆ' or >= 'יִ' and <= '﷏' or >= 'ﷰ' and <= '﷿' or >= 'ﹰ' and <= 'ﻼ';
 
     // ───────────────────────── Pictures ─────────────────────────
@@ -1088,7 +1166,7 @@ internal sealed partial class PdfDocumentReader
             return false;
         var em = line.Size;
         var column = item.ContainerRight - item.ContainerLeft;
-        var firstWord = line.First.Right - line.First.Left;
+        var firstWord = line.First.Start;
         if (rightToLeft)
         {
             // Mirrored: right-to-left lines end at the left.

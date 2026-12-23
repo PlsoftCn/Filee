@@ -664,6 +664,33 @@ public partial class UserDataStoreTests
     }
 
     [Fact]
+    public void Reading_picture_subtitles_as_text_is_saved_and_is_on_for_presets_from_before_it()
+    {
+        using var dir = new TempDir();
+        var store = new UserDataStore(dir.Path);
+        store.Load();
+        Assert.All(store.Presets, p => Assert.True(p.Media.ReadPictureSubtitles)); // on as Filee ships it
+        store.Presets.Add(new Preset { Id = "fast", Name = "Fast", TargetFormat = "mp4", Media = { ReadPictureSubtitles = false } });
+        store.Presets.Add(new Preset { Id = "old", Name = "Old", TargetFormat = "mp4", Media = { ReadPictureSubtitles = false } });
+        store.SaveLibrary();
+
+        // A Filee from before the option (2.7.0) saved no "readPictureSubtitles".
+        var path = Path.Combine(dir.Path, "presets.json");
+        var presets = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsArray();
+        Assert.False((bool)presets.Single(p => (string?)p!["id"] == "fast")!["media"]!["readPictureSubtitles"]!);
+        Assert.True(presets.Single(p => (string?)p!["id"] == "old")!["media"]!.AsObject().Remove("readPictureSubtitles"));
+        File.WriteAllText(path, presets.ToJsonString());
+
+        var reloaded = new UserDataStore(dir.Path);
+        reloaded.Load();
+
+        var fast = reloaded.FindPreset("fast")!;
+        Assert.False(fast.Media.ReadPictureSubtitles);
+        Assert.False(fast.Clone().Media.ReadPictureSubtitles);
+        Assert.True(reloaded.FindPreset("old")!.Media.ReadPictureSubtitles);
+    }
+
+    [Fact]
     public void Animation_speed_is_saved_and_is_the_original_speed_for_presets_from_before_it()
     {
         using var dir = new TempDir();
@@ -693,6 +720,27 @@ public partial class UserDataStoreTests
         Assert.Equal(1, reloaded.FindPreset("old")!.Image.AnimationSpeed);
         Assert.False(reloaded.FindPreset("old")!.Image.ChangesSpeed);
         Assert.Equal(1, reloaded.FindPreset("odd")!.Image.PlaybackSpeed); // a speed that makes no sense plays as made
+    }
+
+    [Fact]
+    public async Task The_history_can_be_listed_while_conversions_add_to_it()
+    {
+        using var dir = new TempDir();
+        var store = new UserDataStore(dir.Path);
+        store.Load();
+        store.Settings.HistoryLimit = AppSettings.MinHistoryLimit;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        var adding = Task.Run(() =>
+        {
+            for (var i = 0; !stop.IsCancellationRequested; i++)
+                store.AddHistory(new Filee.Core.History.HistoryEntry { JobId = $"job{i}" });
+        }, TestContext.Current.CancellationToken);
+        while (!adding.IsCompleted)
+        {
+            var listed = store.HistorySnapshot().Where(entry => entry.JobId.Length > 0).ToList();
+            Assert.InRange(listed.Count, 0, AppSettings.MinHistoryLimit);
+        }
+        await adding;
     }
 
     [Fact]
@@ -1149,7 +1197,7 @@ public partial class UserDataStoreTests
         profiles = BuiltInData.ProfilesSchema58();
         profiles.Single(p => p.Id == "models").Extensions.Remove("fbx");
         profiles.Insert(0, new ToolbarProfile { Id = "games", Name = "Games", Extensions = ["fbx"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(21, presets, profiles));
+        SettingsMigrations.ApplyToLibrary(21, presets, profiles); // later steps may add their own donuts
         Assert.DoesNotContain("fbx", profiles.Single(p => p.Id == "models").Extensions);
     }
 
@@ -1196,7 +1244,7 @@ public partial class UserDataStoreTests
         profiles = BuiltInData.ProfilesSchema58();
         profiles.Single(p => p.Id == "presentations").Extensions.Remove("potm");
         profiles.Insert(0, new ToolbarProfile { Id = "templates", Name = "Templates", Extensions = ["potm"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(23, presets, profiles));
+        SettingsMigrations.ApplyToLibrary(23, presets, profiles); // later steps may add their own donuts
         Assert.DoesNotContain("potm", profiles.Single(p => p.Id == "presentations").Extensions);
     }
 
@@ -1219,7 +1267,7 @@ public partial class UserDataStoreTests
         profiles = BuiltInData.ProfilesSchema58();
         profiles.Single(p => p.Id == "office").Extensions.Remove("ofd");
         profiles.Insert(0, new ToolbarProfile { Id = "invoices", Name = "Invoices", Extensions = ["ofd"] });
-        Assert.False(SettingsMigrations.ApplyToLibrary(26, presets, profiles));
+        SettingsMigrations.ApplyToLibrary(26, presets, profiles); // later steps may add their own donuts
         Assert.DoesNotContain("ofd", profiles.Single(p => p.Id == "office").Extensions);
     }
 

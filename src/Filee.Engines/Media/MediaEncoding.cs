@@ -321,10 +321,17 @@ internal static partial class MediaEncoding
         // A clip: read from the key frame found before its start (KeyFrames), its first frame time 0, and cut at both
         // ends by trims, sound and picture alike, so its first and last frames are exact.
         var seek = clip is { } range ? clipSeek ?? SeekPoint.Plain(range.Start) : (SeekPoint?)null;
-        var cut = clip is { } part && seek is { } at ? at.VideoTrim(part.Start, part.End) + "," : "";
-        List<string> args = [.. Common, .. seek?.EncodeInput ?? [], "-i", input, "-map", "0:V:0"];
+        var cut = clip is { } part && seek is { } at ? at.CutTrim(part.Start, part.End) + "," : "";
+        List<string> args = [.. Common, .. seek?.EncodeInput ?? info.ReadInput, "-i", input];
+        // A clip's sound is read on its own, as a clip's graph reads it (#2096, ClipGraphOf): from one reading, FFmpeg
+        // 6.1 decoded every picture to the end of the file where the sound ended before the clip did.
+        var soundInput = clip is not null && seek is { Origin: not null } && tracks.Count > 0 ? 1 : 0;
+        if (soundInput == 1)
+            args.AddRange([.. seek!.Value.EncodeInput, "-vn", "-i", input]);
+        // After every input: an -ss before the sound's -i would seek it instead of cutting the output.
+        args.AddRange([.. seek?.CutOutput ?? [], "-map", "0:V:0"]);
         for (var i = 0; i < tracks.Count; i++)
-            args.AddRange(["-map", $"0:a:{tracks[i].Ordinal}"]);
+            args.AddRange(["-map", $"{soundInput}:a:{tracks[i].Ordinal}"]);
         // Subtitle tracks stay switchable (#789), with their language tags (FFmpeg copies stream tags with each stream). A
         // clip keeps none: its input is seeked, and subtitle timing after the seek isn't proven.
         var subtitles = clip is null && keepSubtitles ? SubtitleTracks(target, info) : [];
@@ -337,6 +344,14 @@ internal static partial class MediaEncoding
 
         var effectiveCodec = MediaCodecs.Effective(target, options.VideoCodec);
         var hap = MediaCodecs.IsHap(effectiveCodec);
+        // A stream without a container keeps each frame's own time, in the time base it is decoded in, where the encode
+        // sets no rate (no -r): else FFmpeg writes MP4 at its guess of the rate, which repeats every fourth frame of a
+        // 3:2 pulldown on FFmpeg 6.1 and keeps 201 of 960 frames of a 120 fps H.264 stream on 6.1 to 9.0, and with that
+        // guess as the time base, puts the 120 fps frames it keeps on one time. No finer than 1/120000, in which the
+        // frames of the common rates (24, 25, 30, 50, 60, 120 and their 1000/1001) are exact: in FFmpeg's 1/1200000, an
+        // MP4 or MOV longer than 29.8 minutes needs a 64-bit length, and FFmpeg says a MOV that long won't play in
+        // QuickTime (at 1/120000, past 4.97 hours).
+        List<string> codec = [];
         if (clip is null && crop is null && !info.RawStream && CanCopyVideo(target, video, options))
         {
             args.AddRange(["-c:v", "copy"]);
@@ -355,15 +370,22 @@ internal static partial class MediaEncoding
             args.AddRange(["-vf", cut + (gpuFrames ? HardwareVideo.TransposeFilter(video.Rotation) : "") + crop + (gpuFrames
                 ? HardwareVideo.GpuScaleFilter(options.MaxHeight, tenBit)
                 : ScaleFilter(options.MaxHeight)) + HardwareVideo.FilterSuffix(hardware, tenBit)]);
-            args.AddRange(HardwareVideo.CodecArguments(hardware, target, options.Quality, video, options.MaxHeight, gpuFrames));
+            codec = HardwareVideo.CodecArguments(hardware, target, options.Quality, video, options.MaxHeight, gpuFrames);
         }
         else
         {
             var pal = IsPal(video.FrameRate);
             args.AddRange(["-vf", cut + crop + (target is "vob" or "dv" ? DvdOrDvFilter(video, pal) : ScaleFilter(options.MaxHeight, hap ? 4 : 2))]);
             // Only this path keeps alpha: a still picture and an edited clip pass through format=yuv420p first (PlanStill, ClipGraphOf).
-            args.AddRange(VideoCodecArguments(target, VideoEncoder(target, spec.VideoCodec!, options.VideoCodec, encoders), options.Quality, video, pal,
-                alpha: video.HasAlpha, videoCodec: effectiveCodec));
+            codec = [.. VideoCodecArguments(target, VideoEncoder(target, spec.VideoCodec!, options.VideoCodec, encoders), options.Quality, video, pal,
+                alpha: video.HasAlpha, videoCodec: effectiveCodec)];
+        }
+        args.AddRange(codec);
+        if (info.WithoutContainer && codec.Count > 0 && !codec.Contains("-r"))
+        {
+            args.AddRange(["-fps_mode", "passthrough"]);
+            if (info.StreamTimeBase is var (num, den))
+                args.AddRange(["-enc_time_base", den > 120000 * num ? "1/120000" : $"{num}/{den}"]);
         }
 
         if (tracks.Count == 0)
@@ -413,6 +435,13 @@ internal static partial class MediaEncoding
         }
         return kept;
     }
+
+    /// <summary>
+    /// The text subtitle encoder of a video target that holds text subtitles but not pictures (timed text in MP4, M4V and
+    /// MOV, WebVTT in WebM); null for MKV, which keeps pictures as they are, and for targets without subtitles.
+    /// </summary>
+    internal static string? TextSubtitleEncoder(string target) =>
+        target != "mkv" && SubtitleEncoders.TryGetValue(target, out var encoder) ? encoder : null;
 
     /// <summary>True when <paramref name="info"/> has a text subtitle track (not only pictures) FFmpeg can take out.</summary>
     internal static bool HasTextSubtitles(MediaInfo info) => info.Subtitles.Any(s => s.Codec is { } codec && TextSubtitleCodecs.Contains(codec));
@@ -1005,6 +1034,8 @@ internal static partial class MediaEncoding
         "vob" => ["-muxrate", "10080000", "-packetsize", "2048"],
         // ID3v2.3 is what Windows Explorer and most car stereos read (FFmpeg writes 2.4 by default).
         "mp3" => ["-id3v2_version", "3"],
+        // FFmpeg writes no tags into raw AAC unless asked; AacTags keeps them short enough for Windows.
+        "aac" => ["-write_id3v2", "1"],
         // WAV is limited to 4 GB; long recordings switch to RF64 automatically.
         "wav" => ["-rf64", "auto"],
         _ => [],
@@ -1237,7 +1268,9 @@ internal static partial class MediaEncoding
         // its own file name and type tags. Only when there are any: FFmpeg refuses a specifier that matches nothing.
         if (info.HasAttachments)
             args.AddRange(["-map", "0:t", "-map_metadata:s:t", "0:s:t"]);
-        args.AddRange(ContainerArguments(target));
+        // Not the empty tag an AAC file would get.
+        if (target != "aac")
+            args.AddRange(ContainerArguments(target));
         args.AddRange(["-max_muxing_queue_size", "4096", "-f", spec.Muxer, "-progress", "pipe:1", output]);
         return args;
     }
