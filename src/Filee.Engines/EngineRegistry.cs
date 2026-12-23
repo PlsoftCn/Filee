@@ -73,6 +73,7 @@ public static class EngineRegistry
         new EmlConverter(),
         new P7mConverter(),
         new WordBackupConverter(),
+        new PdfCleanConverter(), // local fork: Word → PDF through tools/pdfclean (drops 学科网 disclaimer pages)
         new BackupConverter(),
         new HlsPlaylistConverter(),
         new DataConverter(),
